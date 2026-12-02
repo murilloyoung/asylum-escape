@@ -477,6 +477,8 @@ class AsylumScene extends Phaser.Scene {
       });
     }
     this.load.image("insideTiles", "assets/mapa/Inside_C.png");
+    this.load.image("decoracao", "assets/mapa/decoracao.png");
+    this.load.image("decoracao2", "assets/mapa/decoracao2.png");
     this.load.image("chave", "assets/mapa/itens/chave.png");
     this.load.image("chaveMestra", "assets/mapa/itens/chaveMestra.png");
     this.load.image("peDeCabra", "assets/mapa/itens/peDeCabra.png");
@@ -597,6 +599,7 @@ class AsylumScene extends Phaser.Scene {
       insideTiles.add("crateA", 0, 16, 212, 52, 68);
       insideTiles.add("crateB", 0, 104, 216, 40, 64);
     }
+    // Os recortes das decoracoes (camas, mesas, armarios) sao registrados em map.js (tabela DECOR).
 
     // JOGADOR
     this.walkSpeed = 145;
@@ -1055,9 +1058,17 @@ class AsylumScene extends Phaser.Scene {
 
   // lista de obstaculos usada pela lanterna e pela visao da freira
   rebuildObstacles() {
-    this.obstacleRects = this.wallRects.concat(
-      this.furnitureRects || [],
-      this.doors.filter((d) => !d.isOpen).map((d) => d.rect),
+    const closedDoors = this.doors.filter((d) => !d.isOpen).map((d) => d.rect);
+    const furniture = this.furnitureRects || [];
+
+    // visao da freira, mira do ataque etc.: tudo bloqueia
+    this.obstacleRects = this.wallRects.concat(furniture, closedDoors);
+
+    // lanterna: moveis baixos (camas, mesas) deixam a luz passar por cima e nao fazem sombra;
+    // so paredes, moveis altos (armarios) e portas fechadas bloqueiam
+    this.lightObstacleRects = this.wallRects.concat(
+      furniture.filter((r) => r.blocksLight),
+      closedDoors,
     );
   }
 
@@ -1985,7 +1996,8 @@ class AsylumScene extends Phaser.Scene {
   // ---------------------------------------------------------------
 
   // distancia ate o primeiro obstaculo na direcao do angulo (calculo exato, sem passos)
-  rayDistance(ox, oy, angle, maxDist, rects = this.obstacleRects) {
+  // lit: para luz. A frente de moveis altos (r.face) e iluminada alguns px antes da sombra.
+  rayDistance(ox, oy, angle, maxDist, rects = this.obstacleRects, lit = false) {
     const dx = Math.cos(angle);
     const dy = Math.sin(angle);
     let best = maxDist;
@@ -2029,7 +2041,10 @@ class AsylumScene extends Phaser.Scene {
         if (tmin > tmax) continue;
       }
 
-      if (tmin < best) best = tmin;
+      if (tmin < best) {
+        // tmax aqui e a saida do obstaculo (ou o melhor ate agora): a luz nao atravessa alem disso
+        best = lit && r.face ? Math.min(tmin + r.face, tmax) : tmin;
+      }
     }
 
     return best;
@@ -2054,7 +2069,7 @@ class AsylumScene extends Phaser.Scene {
     py = this.player.y,
   ) {
     // so obstaculos que tocam o quadrado do alcance podem ser atingidos pelos raios
-    const nearby = this.obstacleRects.filter(
+    const nearby = this.lightObstacleRects.filter(
       (r) =>
         r.right >= px - range &&
         r.left <= px + range &&
@@ -2065,7 +2080,7 @@ class AsylumScene extends Phaser.Scene {
 
     for (let i = 0; i <= rayCount; i++) {
       const a = angle - halfAngle + (i / rayCount) * halfAngle * 2;
-      const d = this.rayDistance(px, py, a, range, nearby);
+      const d = this.rayDistance(px, py, a, range, nearby, true);
 
       points.push({
         x: px + Math.cos(a) * d - camera.scrollX,

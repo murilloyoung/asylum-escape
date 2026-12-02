@@ -84,12 +84,122 @@ const KEY_SPOTS = [
   [2200, 1420],
 ];
 
+// ---------------------------------------------------------------
+// DECORACOES (arte dos moveis)
+// Cada categoria tem uma imagem (texture) e uma lista de quadros: [nome, x, y, largura, altura].
+// PARA ADICIONAR VARIACOES: basta incluir novas linhas em "frames" (ex.: ["decorBedC", 256, 0, 64, 64]).
+// Os quadros sao desenhados no tamanho original (sem esticar) e se repartem de forma equilibrada.
+//
+// light: como o movel reage a lanterna
+//   "tall" = alto (armario): bloqueia a luz e projeta sombra; a frente fica iluminada
+//   "low"  = baixo (cama, mesa): a luz passa por cima, ele fica iluminado e nao faz sombra
+// ---------------------------------------------------------------
+export const DECOR = {
+  bed: {
+    texture: "decoracao",
+    light: "low",
+    frames: [
+      ["decorBedA", 128, 0, 64, 64],
+      ["decorBedB", 192, 0, 32, 64],
+      ["decorBedC", 224, 0, 32, 64],
+      ["decorBedD", 384, 0, 32, 64],
+      ["decorBedE", 416, 0, 32, 64],
+    ],
+  },
+  desk: {
+    texture: "decoracao",
+    light: "low",
+    frames: [
+      ["decorDeskA", 0, 0, 64, 64],
+      ["decorDeskB", 64, 0, 64, 64],
+      ["decorDeskD", 320, 0, 64, 64],
+    ],
+  },
+  locker: {
+    texture: "decoracao",
+    light: "tall",
+    frames: [
+      ["decorLockerA", 520, 192, 24, 64],
+      ["decorLockerB", 520, 256, 24, 64],
+      ["decorLockerC", 520, 320, 24, 64],
+    ],
+  },
+};
+
+const LIGHT_FACE = 14; // px da frente de um movel alto que a luz ilumina antes da sombra
+const DECOR_TINTS = [0xffffff, 0xf2e8dc, 0xe2d8cc, 0xf6f2ec]; // variacoes sutis de tom
+
+// "bedA"/"bedB" -> bed, "locker" -> locker, caixas ("crateA"...) -> desk
+function furnitureCategory(kind) {
+  if (kind.startsWith("bed")) return "bed";
+  if (kind === "locker") return "locker";
+  return "desk";
+}
+
+function shuffled(items) {
+  const result = items.slice();
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+// Sorteia quadro, espelhamento e tom de cada peca. Roda so no host (ou no jogo solo):
+// o resultado vai dentro do layout, entao todos os jogadores veem a mesma decoracao.
+// Cada categoria usa uma "sacola" embaralhada: todos os quadros aparecem antes de qualquer repetir,
+// e nunca se repete o mesmo quadro em sequencia quando existe outra opcao.
+function assignDecor(furniture) {
+  const bags = {};
+  const last = {};
+
+  const categoryBag = shuffled(
+    furniture.map(([, , kind]) => furnitureCategory(kind)),
+  );
+  for (let i = 1; i < categoryBag.length; i++) {
+    if (categoryBag[i] === categoryBag[i - 1]) {
+      const swap = categoryBag.findIndex(
+        (category, index) => index > i && category !== categoryBag[i - 1],
+      );
+      if (swap !== -1) {
+        [categoryBag[i], categoryBag[swap]] = [categoryBag[swap], categoryBag[i]];
+      }
+    }
+  }
+
+  const nextFrame = (category) => {
+    const names = DECOR[category].frames.map((frame) => frame[0]);
+    if (!bags[category] || !bags[category].length) bags[category] = shuffled(names);
+    let index = 0;
+    if (names.length > 1 && bags[category][0] === last[category]) index = 1;
+    const [name] = bags[category].splice(index, 1);
+    last[category] = name;
+    return name;
+  };
+
+  return furniture.map(([x, y, bodyKind], index) => {
+    const category = categoryBag[index];
+    const flip = Math.random() < 0.5 ? 1 : 0;
+    const tint = DECOR_TINTS[Math.floor(Math.random() * DECOR_TINTS.length)];
+    return [x, y, category, nextFrame(category), flip, tint, bodyKind];
+  });
+}
+
+function registerDecorFrames(scene) {
+  for (const def of Object.values(DECOR)) {
+    const texture = scene.textures.get(def.texture);
+    for (const [name, x, y, w, h] of def.frames) {
+      if (!texture.has(name)) texture.add(name, 0, x, y, w, h);
+    }
+  }
+}
+
 export function generateMapLayout() {
   return {
     width: MAP_SIZE.width,
     height: MAP_SIZE.height,
     walls: WALLS.map((wall) => wall.slice()),
-    furniture: FURNITURE.map((item) => item.slice()),
+    furniture: assignDecor(FURNITURE),
     keySpots: KEY_SPOTS.map(([x, y]) => ({ x, y })),
   };
 }
@@ -246,22 +356,37 @@ export function buildMap(scene, { NavGrid, VENT_PAIRS }) {
     NUN_START.y,
   ));
 
-  // Moveis e caixas distribuidos pelas alas, usando recortes do tileset.
+  // Moveis, camas e armarios: usam a arte de DECOR no tamanho original (sem esticar).
+  // Quadro, espelhamento e tom vem do layout (sorteado pelo host), igual para todos os jogadores.
   // As pecas bloqueiam a passagem e entram na navegacao da freira.
+  registerDecorFrames(scene);
   scene.furnitureRects = [];
   scene.furniture = [];
-  for (const [x, y, frame] of scene.mapLayout.furniture) {
-    const furniture = scene.add.image(x, y, "insideTiles", frame);
-    furniture.setDepth(scene.worldDepth(y + furniture.displayHeight / 2));
-    scene.physics.add.existing(furniture, true);
-    scene.physics.add.collider(scene.player, furniture);
-    scene.physics.add.collider(scene.nun, furniture);
-    scene.furniture.push(furniture);
+  for (const [x, y, kind, frameName, flip, tint, bodyKind = kind] of scene.mapLayout.furniture) {
+    const def = DECOR[furnitureCategory(kind)];
+    const texture = scene.textures.get(def.texture);
+    const frame = texture.has(frameName) ? frameName : def.frames[0][0];
+
+    const piece = scene.add.image(x, y, def.texture, frame);
+    const obstacle = scene.add.image(x, y, "insideTiles", bodyKind).setVisible(false);
+    piece.setDisplaySize(obstacle.displayWidth, obstacle.displayHeight);
+    piece.setDepth(scene.worldDepth(y + piece.displayHeight / 2));
+    if (flip) piece.setFlipX(true);
+    if (tint && tint !== 0xffffff) piece.setTint(tint);
+
+    scene.physics.add.existing(obstacle, true);
+    scene.physics.add.collider(scene.player, obstacle);
+    scene.physics.add.collider(scene.nun, obstacle);
+    scene.furniture.push(piece);
+
+    const tall = def.light === "tall";
     scene.furnitureRects.push({
-      left: x - furniture.displayWidth / 2,
-      right: x + furniture.displayWidth / 2,
-      top: y - furniture.displayHeight / 2,
-      bottom: y + furniture.displayHeight / 2,
+      left: x - obstacle.displayWidth / 2,
+      right: x + obstacle.displayWidth / 2,
+      top: y - obstacle.displayHeight / 2,
+      bottom: y + obstacle.displayHeight / 2,
+      blocksLight: tall, // moveis baixos nao projetam sombra da lanterna
+      face: tall ? LIGHT_FACE : 0,
     });
   }
 
