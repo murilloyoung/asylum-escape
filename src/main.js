@@ -27,6 +27,21 @@ const TEAM_DIFFICULTY = {
   lowAliveGainFactor: 0.5,
 };
 
+// Ferramentas de debug (F3/X = painel e console da IA, F4 = god mode) so existem com ?debug=1 na URL.
+const DEBUG_TOOLS =
+  new URLSearchParams(window.location.search).get("debug") === "1";
+
+const INVENTORY_ITEMS = {
+  crowbar: {
+    id: "crowbar", texture: "peDeCabra", name: "pé de cabra",
+    width: 36, height: 24, handWidth: 27, handHeight: 14,
+  },
+  ironBar: {
+    id: "ironBar", texture: "barraDeFerro", name: "barra de ferro",
+    width: 36, height: 18, handWidth: 30, handHeight: 12,
+  },
+};
+
 // O lobby (HTML) fica fora da cena para sobreviver aos reinicios.
 let activeScene = null;
 const lobby = initLobby({
@@ -465,6 +480,11 @@ class AsylumScene extends Phaser.Scene {
     this.load.image("chave", "assets/mapa/itens/chave.png");
     this.load.image("chaveMestra", "assets/mapa/itens/chaveMestra.png");
     this.load.image("peDeCabra", "assets/mapa/itens/peDeCabra.png");
+    this.load.image("barraDeFerro", "assets/mapa/itens/barraDeFerro.png");
+    this.load.spritesheet("milaFull", "assets/personagens/player/milasheet.png", {
+      frameWidth: 32,
+      frameHeight: 32,
+    });
     this.load.image("portaMaster", "assets/mapa/portaMaster.png");
     this.load.audio("ambiente", "assets/mapa/audios/ambiente.mp3");
     this.load.audio("portaAbrindo", "assets/mapa/audios/portaAbrindo.mp3");
@@ -526,6 +546,12 @@ class AsylumScene extends Phaser.Scene {
     this.gameOver = false;
     this.gameStarted = false;
     this.godMode = false;
+    this.godModeMessageUntil = 0;
+    this.captureInProgress = false;
+    this.exitCheckUntil = 0;
+    this.leaveConfirmUntil = 0;
+    this.dropCounter = 0;
+    this.jumpscarePlayed = false;
     this.footstepSound = this.sound.add("passos", { loop: true, volume: 0.3 });
     this.runningSound = this.sound.add("corrida", { loop: true, volume: 0.35 });
     this.screamSound = this.sound.add("gritoFreira", { volume: 0.65 });
@@ -541,6 +567,11 @@ class AsylumScene extends Phaser.Scene {
     this.hasKey = false;
     this.hasMasterKey = false;
     this.hasCrowbar = false;
+    this.inventoryItem = null;
+    this.attackReadyAt = 0;
+    this.attackAnimationUntil = 0;
+    this.nunStunnedUntil = 0;
+    this.nunWasStunned = false;
     this.catMeowSound = this.sound.add("catMeow", { volume: 0.2 });
     this.catAngrySound = this.sound.add("catAngry", { volume: 0.25 });
     this.catScratchSound = this.sound.add("catScratch", { volume: 0.18 });
@@ -646,39 +677,21 @@ class AsylumScene extends Phaser.Scene {
     );
     attachMobileControls(this); // celular: joystick e botoes viram teclas
 
-    // HOTBAR: dois espacos para as chaves.
+    // Um único espaço mostra o item equipado. Chaves são progresso, não itens equipáveis.
     this.hotbar = this.add.graphics().setScrollFactor(0).setDepth(99);
     const hotbarSlotSize = 44;
-    const hotbarGap = 4;
-    const hotbarWidth = hotbarSlotSize * 2 + hotbarGap;
+    const hotbarWidth = hotbarSlotSize;
     const hotbarX = (this.scale.width - hotbarWidth) / 2;
     const hotbarY = this.scale.height - hotbarSlotSize - 14;
 
-    for (let slot = 0; slot < 2; slot++) {
-      const x = hotbarX + slot * (hotbarSlotSize + hotbarGap);
-      this.hotbar.fillStyle(0x171716, 0.82);
-      this.hotbar.fillRect(x, hotbarY, hotbarSlotSize, hotbarSlotSize);
-      this.hotbar.lineStyle(
-        slot === 0 ? 2 : 1,
-        slot === 0 ? 0xf0d58a : 0x77736b,
-        0.95,
-      );
-      this.hotbar.strokeRect(x, hotbarY, hotbarSlotSize, hotbarSlotSize);
-    }
+    this.hotbar.fillStyle(0x171716, 0.82);
+    this.hotbar.fillRect(hotbarX, hotbarY, hotbarSlotSize, hotbarSlotSize);
+    this.hotbar.lineStyle(2, 0xf0d58a, 0.95);
+    this.hotbar.strokeRect(hotbarX, hotbarY, hotbarSlotSize, hotbarSlotSize);
 
     const hotbarCenterY = hotbarY + hotbarSlotSize / 2;
-    const firstSlotCenterX = hotbarX + hotbarSlotSize / 2;
-    const secondSlotCenterX =
-      hotbarX + hotbarSlotSize + hotbarGap + hotbarSlotSize / 2;
-
-    this.normalKeyIndicator = this.add
-      .image(firstSlotCenterX, hotbarCenterY, "chave")
-      .setDisplaySize(16, 36)
-      .setScrollFactor(0)
-      .setDepth(100)
-      .setVisible(false);
-    this.masterKeyIndicator = this.add
-      .image(secondSlotCenterX, hotbarCenterY, "chaveMestra")
+    this.itemIndicator = this.add
+      .image(hotbarX + hotbarSlotSize / 2, hotbarCenterY, "peDeCabra")
       .setDisplaySize(16, 36)
       .setScrollFactor(0)
       .setDepth(100)
@@ -691,12 +704,18 @@ class AsylumScene extends Phaser.Scene {
 
     // TECLA E: ABRIR E FECHAR PORTAS
     this.input.keyboard.on("keydown-E", () => this.onInteract());
+    this.input.on("pointerdown", (pointer) => {
+      if (pointer.leftButtonDown()) this.attackWithItem();
+    });
     this.input.keyboard.on("keydown-R", () => this.onLockDoor());
+    // G: atacar (o botao ATACAR do celular emite esta tecla; no PC tambem funciona)
+    this.input.keyboard.on("keydown-G", () => this.attackWithItem());
     this.input.keyboard.on("keydown-F", () => {
       this.flashlightOn = !this.flashlightOn;
       this.say(`Lanterna ${this.flashlightOn ? "ligada" : "desligada"}.`, 1400);
     });
     this.input.keyboard.on("keydown-F4", () => {
+      if (!DEBUG_TOOLS) return;
       this.godMode = !this.godMode;
       this.say(`God mode ${this.godMode ? "ativado" : "desativado"}.`, 2200);
     });
@@ -749,7 +768,7 @@ class AsylumScene extends Phaser.Scene {
       .setDepth(100);
 
     this.add
-      .text(940, 14, "ASYLUM ESCAPE", {
+      .text(this.scale.width - 20, 14, "ASYLUM ESCAPE", {
         fontFamily: "Georgia",
         fontSize: "28px",
         color: "#bb4545",
@@ -771,7 +790,7 @@ class AsylumScene extends Phaser.Scene {
       .setDepth(110);
 
     this.teamText = this.add
-      .text(940, 48, "", {
+      .text(this.scale.width - 20, 48, "", {
         fontSize: "13px",
         color: "#d8d2c2",
         align: "right",
@@ -1156,6 +1175,7 @@ class AsylumScene extends Phaser.Scene {
           ventAt: g.ventAt,
           facing: g.facing,
           flashlightOn: g.flashlightOn,
+          godMode: g.godMode,
         });
       }
     }
@@ -1169,11 +1189,12 @@ class AsylumScene extends Phaser.Scene {
       normal: this.keyItem,
       master: this.masterKeyItem,
       crowbar: this.crowbarItem,
+      ironBar: this.ironBarItem,
     }[which];
     if (!item || item.collected) return;
 
     item.collected = true;
-    item.destroy();
+    if (which === "normal" || which === "master") item.destroy();
 
     if (this.mp) {
       if (this.isHostMp)
@@ -1190,20 +1211,34 @@ class AsylumScene extends Phaser.Scene {
       this.catGuideTarget = this.hasCrowbar
         ? this.masterKeySpot
         : this.crowbarSpot;
-      this.normalKeyIndicator.setVisible(true);
       this.say(
         "A equipe encontrou a chave das portas! A freira ouviu o barulho...",
         5000,
       );
     } else if (which === "master") {
       this.hasMasterKey = true;
-      this.masterKeyIndicator.setVisible(true);
       this.catGuideTarget = { x: 2290, y: 1470 };
       this.say("A chave mestra foi encontrada. Alcancem a saida!", 5000);
     } else {
-      this.hasCrowbar = true;
-      if (this.hasKey) this.catGuideTarget = this.masterKeySpot;
-      this.say("Você encontrou o pé de cabra. Agora pode usar os dutos.", 4000);
+      if (which === "crowbar") this.hasCrowbar = true;
+      const droppedItem = this.pickupInventoryItem(
+        { id: "crowbar", texture: "peDeCabra", name: "Pé de cabra", width: 36, height: 24 },
+        item,
+      );
+      if (which === "crowbar" && this.hasKey) this.catGuideTarget = this.masterKeySpot;
+      if (which === "ironBar")
+        this.say(
+          droppedItem
+            ? `Trocou pela barra de ferro. ${droppedItem.name} ficou no chao.`
+            : "Voce pegou a barra de ferro.",
+          4000,
+        );
+      else this.say(
+        droppedItem
+          ? `Trocou pelo pé de cabra. ${droppedItem.name} ficou no chão.`
+          : "Você encontrou o pé de cabra. Agora pode usar os dutos.",
+        4000,
+      );
     }
 
     // efeitos na IA: so o host (ou o jogo solo) mexe na freira e na dificuldade
@@ -1220,7 +1255,180 @@ class AsylumScene extends Phaser.Scene {
     }
   }
 
+  pickupInventoryItem(item, source) {
+    if (source?.inventoryData) item = source.inventoryData;
+    else if (source === this.ironBarItem)
+      item = { ...INVENTORY_ITEMS.ironBar, usesLeft: 3 };
+    else if (source === this.crowbarItem) item = { ...INVENTORY_ITEMS.crowbar };
+    if (source) {
+      source.collected = true;
+      const sourceIndex = this.groundItems.indexOf(source);
+      if (sourceIndex >= 0) this.groundItems.splice(sourceIndex, 1);
+      // item que outro jogador soltou: avisa para sumir do chao de todos
+      if (source.dropId) this.netSendItem({ t: "take", id: source.dropId });
+      source.destroy();
+    }
+    let dropped = null;
+    if (this.inventoryItem) {
+      dropped = this.inventoryItem;
+      const droppedObject = this.spawnDroppedItem(
+        dropped,
+        this.player.x,
+        this.player.y + 42,
+      );
+      this.netSendItem({
+        t: "drop",
+        id: droppedObject.dropId,
+        i: dropped.id,
+        u: dropped.usesLeft ?? null,
+        x: Math.round(droppedObject.x),
+        y: Math.round(droppedObject.y),
+      });
+    }
+    this.inventoryItem = item;
+    this.updateItemSlot();
+    return dropped;
+  }
+
+  spawnDroppedItem(item, x, y, id = null) {
+    const dropped = this.add.image(x, y, item.texture)
+      .setDisplaySize(item.width || 32, item.height || 32)
+      .setDepth(this.worldDepth(y + (item.height || 32) / 2));
+    dropped.inventoryData = item;
+    dropped.collected = false;
+    // id unico para todos os jogadores reconhecerem o mesmo item no chao
+    dropped.dropId = id || `${this.localPlayerId()}-${++this.dropCounter}`;
+    this.groundItems.push(dropped);
+    return dropped;
+  }
+
+  // Itens soltos (drop) e recolhidos (take): o host repassa para os demais jogadores.
+  netSendItem(msg) {
+    if (this.isHostMp) net.broadcast(msg);
+    else if (this.isClientMp) net.sendToHost(msg);
+  }
+
+  applyNetItem(msg) {
+    if (msg.t === "drop") {
+      const base = INVENTORY_ITEMS[msg.i];
+      if (
+        !base ||
+        typeof msg.id !== "string" ||
+        !Number.isFinite(msg.x) ||
+        !Number.isFinite(msg.y)
+      )
+        return;
+      if (this.groundItems.some((g) => g.dropId === msg.id)) return;
+      const item = { ...base };
+      if (Number.isFinite(msg.u)) item.usesLeft = msg.u;
+      this.spawnDroppedItem(item, msg.x, msg.y, msg.id);
+    } else if (msg.t === "take") {
+      const index = this.groundItems.findIndex((g) => g.dropId === msg.id);
+      if (index < 0) return;
+      const [gone] = this.groundItems.splice(index, 1);
+      gone.collected = true;
+      gone.destroy();
+    }
+  }
+
+  updateItemSlot() {
+    const item = this.inventoryItem;
+    if (this.itemIndicator) {
+      if (item) {
+        this.itemIndicator
+          .setTexture(item.texture)
+          .setDisplaySize(item.width, item.height)
+          .setVisible(true);
+      } else this.itemIndicator.setVisible(false);
+    }
+    this.positionHeldItem(this.playerHeldItem, item, this.playerFacingAngle);
+  }
+
+  positionHeldItem(sprite, item, angle = 0) {
+    if (!sprite) return;
+    if (!item) {
+      sprite.setVisible(false);
+      return;
+    }
+    sprite
+      .setTexture(item.texture)
+      .setDisplaySize(item.handWidth, item.handHeight)
+      .setPosition(Math.cos(angle) * 10, Math.sin(angle) * 8 - 3)
+      .setRotation(angle)
+      .setVisible(true);
+  }
+
+  attackWithItem() {
+    const now = this.time.now;
+    if (
+      !this.gameStarted ||
+      this.gameOver ||
+      this.debugCommandFocused ||
+      now < this.attackReadyAt ||
+      this.localDead ||
+      this.ventState !== "none"
+    )
+      return;
+    if (this.inventoryItem?.id !== "ironBar") {
+      this.say("Voce precisa segurar a barra de ferro.", 1800);
+      return;
+    }
+
+    const item = this.inventoryItem;
+    item.usesLeft = (item.usesLeft ?? 3) - 1;
+    this.attackReadyAt = now + 700;
+    this.attackAnimationUntil = now + 420;
+    this.playerSprite.setFlipX(Math.cos(this.playerFacingAngle) < 0);
+    if (this.isClientMp) {
+      net.sendToHost({ t: "ironAttack", i: item.id, f: this.playerFacingAngle });
+    } else {
+      this.tryHitNun(this.player.x, this.player.y, this.playerFacingAngle);
+    }
+    if (item.usesLeft <= 0) {
+      this.inventoryItem = null;
+      this.updateItemSlot();
+      this.say("A barra de ferro quebrou.", 2500);
+    }
+  }
+
+  tryHitNun(x, y, angle) {
+    if (this.time.now < this.nunStunnedUntil) return false;
+    const distance = Phaser.Math.Distance.Between(x, y, this.nun.x, this.nun.y);
+    const angleToNun = Phaser.Math.Angle.Between(x, y, this.nun.x, this.nun.y);
+    if (
+      distance > 72 ||
+      Math.abs(Phaser.Math.Angle.Wrap(angleToNun - angle)) > 0.95 ||
+      !this.hasLineOfSight(x, y, this.nun.x, this.nun.y)
+    ) return false;
+
+    this.stunNun(5000);
+    if (this.isHostMp) net.broadcast({ t: "nunStun", ms: 5000 });
+    return true;
+  }
+
+  stunNun(duration) {
+    this.nunStunnedUntil = this.time.now + duration;
+    this.nunWasStunned = true;
+    this.nun.body.setVelocity(0, 0);
+    this.nunMoving = false;
+    this.nunSprite.setTint(0x9bdcff);
+    this.say("A freira ficou atordoada por 5 segundos!", 2200);
+  }
+
+  updateNunStunVisual() {
+    if (this.time.now < this.nunStunnedUntil) {
+      this.nunSprite.setTint(0x9bdcff);
+    } else if (this.nunWasStunned) {
+      this.nunWasStunned = false;
+      const pursuing = this.nunState === "chase" || this.nunState === "ventHunt";
+      this.nunSprite.setTint(pursuing ? 0xffb0b0 : 0xffffff);
+    }
+  }
+
   onExitReached() {
+    // o overlap dispara todo frame enquanto o jogador esta na saida: limita a 1x a cada 400 ms
+    if (this.time.now < this.exitCheckUntil) return;
+    this.exitCheckUntil = this.time.now + 400;
     if (!this.mp) {
       if (this.hasMasterKey) this.finish(true);
       else this.say("A saida precisa da chave mestra.");
@@ -1235,12 +1443,19 @@ class AsylumScene extends Phaser.Scene {
   }
 
   onPlayerCaught(id, message) {
+    if (this.gameOver || this.captureInProgress) return;
+    if (this.godMode && !this.mp) {
+      if (this.time.now >= this.godModeMessageUntil) {
+        this.say("God mode ativo: a freira nao pode te capturar.", 2200);
+        this.godModeMessageUntil = this.time.now + 2200;
+      }
+      return;
+    }
     if (!this.mp) {
-      if (this.captureInProgress) return;
       this.captureInProgress = true;
       this.playJumpscare(() => {
-        this.captureInProgress = false;
         this.finish(false, message);
+        this.scene.restart();
       });
       return;
     }
@@ -1248,6 +1463,8 @@ class AsylumScene extends Phaser.Scene {
   }
 
   playJumpscare(onComplete) {
+    if (this.jumpscarePlayed) return;
+    this.jumpscarePlayed = true;
     const video = document.createElement("video");
     video.src = "assets/personagens/freira/jumpscare.mp4";
     video.autoplay = true;
@@ -1278,7 +1495,15 @@ class AsylumScene extends Phaser.Scene {
     };
     video.addEventListener("ended", complete, { once: true });
     video.addEventListener("error", complete, { once: true });
-    video.play().catch(() => video.play().catch(complete));
+    video.play().catch(complete);
+    // Se a cena reiniciar no meio do susto (ex.: ESC), remove o video sem finalizar a partida nova.
+    this.events.once("shutdown", () => {
+      if (completed) return;
+      completed = true;
+      video.pause();
+      video.remove();
+      if (this.jumpscareVideo === video) this.jumpscareVideo = null;
+    });
   }
 
   unlockDoor(door) {
@@ -1286,6 +1511,7 @@ class AsylumScene extends Phaser.Scene {
   }
 
   setDoorLocked(door, locked, fromNet = false) {
+    if (locked && !this.hasKey) return false;
     door.isLocked = locked;
     door.setFillStyle(locked ? 0x792e32 : 0x966033);
     door.setStrokeStyle(4, locked ? 0xff5555 : 0xf0c778);
@@ -1329,6 +1555,10 @@ class AsylumScene extends Phaser.Scene {
     }
     if (door.isLocked) {
       this.say("Esta porta já está trancada.");
+      return;
+    }
+    if (!this.hasKey) {
+      this.say("Voce precisa da chave comum para trancar a porta.");
       return;
     }
     this.setDoorLocked(door, true);
@@ -1465,6 +1695,25 @@ class AsylumScene extends Phaser.Scene {
 
     if (this.ventState === "crawling") return;
 
+    const groundItem = this.getNearbyGroundItem(55);
+    if (groundItem) {
+      if (groundItem.collectibleKey) {
+        this.collectKey(groundItem.collectibleKey);
+      } else {
+        const droppedItem = this.pickupInventoryItem(
+          groundItem.inventoryData,
+          groundItem,
+        );
+        this.say(
+          droppedItem
+            ? `Trocou por ${groundItem.inventoryData.name}. ${droppedItem.name} ficou no chao.`
+            : `Pegou ${groundItem.inventoryData.name}.`,
+          3000,
+        );
+      }
+      return;
+    }
+
     const vent = this.getNearbyVent(46);
 
     if (vent) {
@@ -1473,6 +1722,25 @@ class AsylumScene extends Phaser.Scene {
     }
 
     this.interactWithDoor();
+  }
+
+  getNearbyGroundItem(maxDistance = 55) {
+    let nearest = null;
+    let nearestDistance = maxDistance;
+    for (const item of this.groundItems || []) {
+      if (!item.active || item.collected || !item.visible) continue;
+      const distance = Phaser.Math.Distance.Between(
+        this.player.x,
+        this.player.y,
+        item.x,
+        item.y,
+      );
+      if (distance <= nearestDistance) {
+        nearest = item;
+        nearestDistance = distance;
+      }
+    }
+    return nearest;
   }
 
   // tecla ESPACO: rastejar ate a outra ponta
@@ -1527,7 +1795,7 @@ class AsylumScene extends Phaser.Scene {
 
     if (now < this.ventCooldownUntil) return;
 
-    if (!this.hasCrowbar) {
+    if (this.inventoryItem?.id !== "crowbar") {
       this.say("O duto está preso. Encontre o pé de cabra.");
       return;
     }
@@ -1671,11 +1939,16 @@ class AsylumScene extends Phaser.Scene {
     } else if (this.ventState === "crawling") {
       text = "RASTEJANDO...";
     } else {
+      const groundItem = this.getNearbyGroundItem(55);
       const vent = this.getNearbyVent(46);
       const door = this.getNearbyDoor(55);
 
-      if (vent) {
-        text = this.hasCrowbar
+      if (groundItem) {
+        const itemName = groundItem.inventoryData?.name ||
+          (groundItem.collectibleKey === "ironBar" ? "barra de ferro" : "pe de cabra");
+        text = `E - PEGAR/TROCAR ${itemName.toUpperCase()}`;
+      } else if (vent) {
+        text = this.inventoryItem?.id === "crowbar"
           ? "E — ENTRAR NA VENTILAÇÃO"
           : "DUTO PRESO - ENCONTRE O PÉ DE CABRA";
       } else if (door) {
@@ -1685,9 +1958,7 @@ class AsylumScene extends Phaser.Scene {
             ? "PORTA TRANCADA - ENCONTRE A CHAVE COMUM"
             : door.isLocked
               ? "E — DESTRANCAR E ABRIR"
-              : door.isLocked
-                ? "E — DESTRANCAR E ABRIR"
-                : "E — ABRIR  ·  R — TRANCAR";
+              : "E — ABRIR  ·  R — TRANCAR";
       }
     }
 
@@ -1714,8 +1985,7 @@ class AsylumScene extends Phaser.Scene {
   // ---------------------------------------------------------------
 
   // distancia ate o primeiro obstaculo na direcao do angulo (calculo exato, sem passos)
-  rayDistance(ox, oy, angle, maxDist) {
-    const rects = this.obstacleRects;
+  rayDistance(ox, oy, angle, maxDist, rects = this.obstacleRects) {
     const dx = Math.cos(angle);
     const dy = Math.sin(angle);
     let best = maxDist;
@@ -1773,14 +2043,29 @@ class AsylumScene extends Phaser.Scene {
   }
 
   // poligono de visibilidade (em coordenadas de tela)
-  buildVisibility(angle, halfAngle, range, rayCount, camera) {
-    const px = this.player.x;
-    const py = this.player.y;
+  // px/py: origem da luz (padrao: jogador local). Luzes de outros jogadores passam a posicao deles.
+  buildVisibility(
+    angle,
+    halfAngle,
+    range,
+    rayCount,
+    camera,
+    px = this.player.x,
+    py = this.player.y,
+  ) {
+    // so obstaculos que tocam o quadrado do alcance podem ser atingidos pelos raios
+    const nearby = this.obstacleRects.filter(
+      (r) =>
+        r.right >= px - range &&
+        r.left <= px + range &&
+        r.bottom >= py - range &&
+        r.top <= py + range,
+    );
     const points = [];
 
     for (let i = 0; i <= rayCount; i++) {
       const a = angle - halfAngle + (i / rayCount) * halfAngle * 2;
-      const d = this.rayDistance(px, py, a, range);
+      const d = this.rayDistance(px, py, a, range, nearby);
 
       points.push({
         x: px + Math.cos(a) * d - camera.scrollX,
@@ -1940,6 +2225,8 @@ class AsylumScene extends Phaser.Scene {
           remoteRange,
           this.lightRayCount,
           camera,
+          g.container.x,
+          g.container.y,
         );
         const remoteSoft = this.buildVisibility(
           g.facing,
@@ -1947,6 +2234,8 @@ class AsylumScene extends Phaser.Scene {
           remoteRange * 0.92,
           60,
           camera,
+          g.container.x,
+          g.container.y,
         );
         this.carveLight(gx, gy, remoteSoft, remoteRange * 0.92, 8, 0.5);
         this.carveLight(gx, gy, remoteCore, remoteRange, 8, 1);
@@ -2095,14 +2384,22 @@ class AsylumScene extends Phaser.Scene {
       }
     });
 
-    this.input.keyboard.addCapture("F3");
-    this.input.keyboard.on("keydown-F3", () => this.toggleEnemyDebug());
-    this.input.keyboard.addCapture("X");
-    this.input.keyboard.on("keydown-X", () => this.toggleEnemyDebug());
-    this.input.keyboard.on("keydown-ESC", () => this.leaveMatch());
-    this.input.keyboard.on("keydown", (event) =>
-      this.handleDebugCommandKey(event),
-    );
+    if (DEBUG_TOOLS) {
+      this.input.keyboard.addCapture("F3");
+      this.input.keyboard.on("keydown-F3", () => this.toggleEnemyDebug());
+      this.input.keyboard.addCapture("X");
+      this.input.keyboard.on("keydown-X", () => this.toggleEnemyDebug());
+    }
+    this.input.keyboard.on("keydown-ESC", (event) => {
+      // Esc que fecha o console de debug nao deve sair da partida.
+      if (event && (this.debugCommandFocused || event === this.debugEscEvent)) return;
+      this.leaveMatch();
+    });
+    if (DEBUG_TOOLS) {
+      this.input.keyboard.on("keydown", (event) =>
+        this.handleDebugCommandKey(event),
+      );
+    }
   }
 
   toggleEnemyDebug() {
@@ -2130,6 +2427,7 @@ class AsylumScene extends Phaser.Scene {
   handleDebugCommandKey(event) {
     if (event.key === "Escape") {
       if (this.debugCommandFocused) {
+        this.debugEscEvent = event;
         this.debugCommand = "";
         this.debugCommandFocused = false;
         this.debugCommandMessage = "Clique aqui para digitar; Enter executa.";
@@ -2201,6 +2499,22 @@ class AsylumScene extends Phaser.Scene {
 
   leaveMatch() {
     if (net.lobbyOpen) return;
+    // No menu inicial nao existe partida para sair.
+    if (!this.mp && !this.gameStarted) return;
+
+    // Partida em andamento: pede para apertar de novo em ate 3 s.
+    // (window.confirm travaria o jogo de todos quando o host fosse quem saisse)
+    if (this.gameStarted && !this.gameOver && this.time.now > this.leaveConfirmUntil) {
+      this.leaveConfirmUntil = this.time.now + 3000;
+      this.say(
+        isMobile
+          ? "Toque em SAIR de novo para sair da partida."
+          : "Pressione ESC de novo para sair da partida.",
+        3000,
+      );
+      return;
+    }
+
     if (this.mp) net.leave();
     lobby.close();
     this.scene.restart();
@@ -2314,6 +2628,7 @@ class AsylumScene extends Phaser.Scene {
 
     const dt = delta / 1000;
     this.updatePlayer(time, delta);
+    this.positionHeldItem(this.playerHeldItem, this.inventoryItem, this.playerFacingAngle);
 
     if (!this.mp) {
       // DIFICULDADE ADAPTATIVA
@@ -2346,6 +2661,7 @@ class AsylumScene extends Phaser.Scene {
       this.sendLocalState(time);
       this.updateSpectator(time);
     }
+    this.updateNunStunVisual();
     if (this.mp) this.updateTeamHud(time);
 
     // MEDO: quanto mais perto a freira, mais o coracao bate e a luz falha
@@ -2355,7 +2671,9 @@ class AsylumScene extends Phaser.Scene {
       this.player.x,
       this.player.y,
     );
-    const fear = Phaser.Math.Clamp(1 - (nunDist - 120) / 320, 0, 1);
+    const fear = this.localDead
+      ? 0
+      : Phaser.Math.Clamp(1 - (nunDist - 120) / 320, 0, 1);
 
     this.heart.setScale(
       1 + fear * 0.2 * Math.abs(Math.sin(time * (0.006 + 0.01 * fear))),
@@ -2386,7 +2704,7 @@ class AsylumScene extends Phaser.Scene {
 
     // O modo de teste impede que a freira encerre a partida.
     if (!won && this.godMode && !this.mp) {
-      this.say("God mode ativo: a freira nao pode te capturar.", 2200);
+      this.onPlayerCaught(this.localPlayerId());
       return;
     }
 
@@ -2585,6 +2903,11 @@ class AsylumScene extends Phaser.Scene {
       .setOrigin(0.5, 0.5)
       .setScale(1.5);
     sprite.play("mila-idle-right");
+    const heldSprite = this.add
+      .image(9, -3, "peDeCabra")
+      .setDisplaySize(27, 14)
+      .setOrigin(0.15, 0.5)
+      .setVisible(false);
     const label = this.add
       .text(0, -30, name, {
         fontSize: "11px",
@@ -2593,13 +2916,14 @@ class AsylumScene extends Phaser.Scene {
         strokeThickness: 3,
       })
       .setOrigin(0.5);
-    container.add([sprite, label]);
+    container.add([sprite, heldSprite, label]);
 
     this.remotePlayers.set(id, {
       id,
       name,
       container,
       sprite,
+      heldSprite,
       target: { x: container.x, y: container.y },
       anim: "mila-idle-right",
       running: false,
@@ -2607,6 +2931,9 @@ class AsylumScene extends Phaser.Scene {
       ventAt: null,
       facing: 0,
       flashlightOn: true,
+      godMode: false,
+      itemId: null,
+      attackReadyAt: 0,
       dead: false,
       left: false,
     });
@@ -2676,6 +3003,13 @@ class AsylumScene extends Phaser.Scene {
           });
           break;
         }
+        case "ironAttack": {
+          const g = this.remotePlayers.get(id);
+          if (!g || g.dead || (g.itemId !== "ironBar" && msg.i !== "ironBar") || this.time.now < g.attackReadyAt) break;
+          g.attackReadyAt = this.time.now + 700;
+          this.tryHitNun(g.container.x, g.container.y, Number.isFinite(msg.f) ? msg.f : g.facing);
+          break;
+        }
         case "vent": {
           const g = this.remotePlayers.get(id);
           const vent = this.vents.find(
@@ -2691,6 +3025,11 @@ class AsylumScene extends Phaser.Scene {
         }
         case "noise":
           this.makeNoise(msg.x, msg.y, Math.min(msg.r || 0, 400));
+          break;
+        case "drop":
+        case "take":
+          this.applyNetItem(msg);
+          net.broadcast(msg, id);
           break;
         case "escape":
           this.difficultyEscapes++;
@@ -2725,8 +3064,18 @@ class AsylumScene extends Phaser.Scene {
       case "key":
         this.collectKey(msg.which, { fromNet: true });
         break;
+      case "nunStun":
+        this.stunNun(msg.ms || 5000);
+        break;
       case "ventResult":
         this.showVentOutcome(msg.outcome);
+        break;
+      case "drop":
+      case "take":
+        this.applyNetItem(msg);
+        break;
+      case "catSound":
+        this.playCatSoundAt(msg.k, msg.x, msg.y);
         break;
       case "spot":
         this.onNunSpotted(true);
@@ -2751,6 +3100,9 @@ class AsylumScene extends Phaser.Scene {
     g.ventAt = msg.vt ? { pair: msg.vt[0], side: msg.vt[1] } : null;
     g.facing = msg.f || 0;
     g.flashlightOn = !!msg.fo;
+    g.itemId = msg.i || null;
+    g.godMode = !!msg.gm;
+    this.positionHeldItem(g.heldSprite, INVENTORY_ITEMS[g.itemId], g.facing);
   }
 
   // ---- jogadores remotos (suavizacao e animacao) ----
@@ -2775,6 +3127,8 @@ class AsylumScene extends Phaser.Scene {
       ) {
         g.sprite.play(g.anim);
       }
+      g.sprite.setFlipX(Math.cos(g.facing) < 0);
+      this.positionHeldItem(g.heldSprite, INVENTORY_ITEMS[g.itemId], g.facing);
     }
   }
 
@@ -2818,6 +3172,8 @@ class AsylumScene extends Phaser.Scene {
       vt: this.ventAt ? [this.ventAt.pair, this.ventAt.side] : null,
       f: Math.round(this.playerFacingAngle * 100) / 100,
       fo: this.flashlightOn ? 1 : 0,
+      i: this.inventoryItem?.id || null,
+      gm: this.godMode ? 1 : 0,
     });
   }
 
@@ -2836,6 +3192,8 @@ class AsylumScene extends Phaser.Scene {
         vt: this.ventAt ? [this.ventAt.pair, this.ventAt.side] : null,
         f: Math.round(this.playerFacingAngle * 100) / 100,
         fo: this.flashlightOn ? 1 : 0,
+        i: this.inventoryItem?.id || null,
+        gm: this.godMode ? 1 : 0,
         d: this.localDead ? 1 : 0,
       },
     ];
@@ -2850,6 +3208,8 @@ class AsylumScene extends Phaser.Scene {
         vt: g.ventAt ? [g.ventAt.pair, g.ventAt.side] : null,
         f: g.facing,
         fo: g.flashlightOn ? 1 : 0,
+        i: g.itemId,
+        gm: g.godMode ? 1 : 0,
         d: g.dead || g.left ? 1 : 0,
       });
     }
@@ -2862,6 +3222,7 @@ class AsylumScene extends Phaser.Scene {
         y: Math.round(this.nun.y * 10) / 10,
         st: this.nunState,
         fc: Math.round(this.nunFacing * 100) / 100,
+        ns: Math.max(0, this.nunStunnedUntil - this.time.now),
       },
       cat: this.cats[0]
         ? {
@@ -2887,6 +3248,9 @@ class AsylumScene extends Phaser.Scene {
       g.ventAt = p.vt ? { pair: p.vt[0], side: p.vt[1] } : null;
       g.facing = p.f || 0;
       g.flashlightOn = !!p.fo;
+      g.itemId = p.i || null;
+      g.godMode = !!p.gm;
+      this.positionHeldItem(g.heldSprite, INVENTORY_ITEMS[g.itemId], g.facing);
       if (p.d && !g.dead) {
         g.dead = true;
         g.container.setVisible(false);
@@ -2896,6 +3260,10 @@ class AsylumScene extends Phaser.Scene {
     this.nunNetTarget = { x: msg.nun.x, y: msg.nun.y };
     this.nunFacing = msg.nun.fc;
     this.setNunState(msg.nun.st);
+    if (msg.nun.ns > 0) {
+      this.nunStunnedUntil = this.time.now + msg.nun.ns;
+      this.nunWasStunned = true;
+    }
 
     const cat = this.cats[0];
     if (cat && msg.cat) {
@@ -2911,7 +3279,7 @@ class AsylumScene extends Phaser.Scene {
   // ---- capturas e espectador ----
   checkRemoteCaptures() {
     for (const g of this.remotePlayers.values()) {
-      if (g.dead || g.left || g.ventState !== "none") continue;
+      if (g.dead || g.left || g.godMode || g.ventState !== "none" || this.time.now < this.nunStunnedUntil) continue;
       if (
         Math.abs(g.container.x - this.nun.x) < 24 &&
         Math.abs(g.container.y - this.nun.y) < 34
@@ -2927,13 +3295,17 @@ class AsylumScene extends Phaser.Scene {
     if (id === net.myId) {
       if (this.localDead) return;
       if (this.godMode) {
-        this.say("God mode ativo: a freira nao pode te capturar.", 2200);
+        if (this.time.now >= this.godModeMessageUntil) {
+          this.say("God mode ativo: a freira nao pode te capturar.", 2200);
+          this.godModeMessageUntil = this.time.now + 2200;
+        }
         return;
       }
       this.markLocalDead(message);
     } else {
       const g = this.remotePlayers.get(id);
       if (!g || g.dead || g.left) return;
+      if (g.godMode) return;
       g.dead = true;
       g.container.setVisible(false);
       this.say(`${g.name} foi capturado!`, 3500);

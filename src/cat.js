@@ -214,13 +214,12 @@ export function installCatMethods(Scene, ENEMY_DIFFICULTY) {
           this.nun.x,
           this.nun.y,
         );
-        const distanceToPlayer = Phaser.Math.Distance.Between(
-          cat.x,
-          cat.y,
-          this.player.x,
-          this.player.y,
+        // alguem (no multiplayer, qualquer jogador vivo) esta perto o bastante para ouvir o gato
+        const playerCanHearCat = this.getPlayerStates().some(
+          (p) =>
+            Phaser.Math.Distance.Between(cat.x, cat.y, p.x, p.y) <=
+            CAT_AUDIBLE_RADIUS,
         );
-        const playerCanHearCat = distanceToPlayer <= CAT_AUDIBLE_RADIUS;
 
         if (distanceToNun < CAT_SCARE_RADIUS) cat.fleeUntil = now + CAT_FLEE_MS;
         const fleeing = now < cat.fleeUntil;
@@ -236,7 +235,7 @@ export function installCatMethods(Scene, ENEMY_DIFFICULTY) {
           playerCanHearCat &&
           now >= this.catSoundCooldown
         ) {
-          this.catAngrySound?.play();
+          this.emitCatSound("angry", cat);
           this.catSoundCooldown = now + 900;
           cat.angryPlayed = true;
         }
@@ -261,7 +260,7 @@ export function installCatMethods(Scene, ENEMY_DIFFICULTY) {
 
         if (!fleeing && now >= cat.meowAt) {
           if (playerCanHearCat && now >= this.catSoundCooldown) {
-            this.catMeowSound?.play();
+            this.emitCatSound("meow", cat);
             this.catSoundCooldown = now + 500;
             cat.meowAt = now + Phaser.Math.Between(7000, 13000);
           } else {
@@ -293,7 +292,7 @@ export function installCatMethods(Scene, ENEMY_DIFFICULTY) {
         if (atGuide) {
           cat.body.setVelocity(0, 0);
           if (!cat.scratchPlaying && now >= cat.scratchAt) {
-            if (playerCanHearCat) this.catScratchSound?.play();
+            if (playerCanHearCat) this.emitCatSound("scratch", cat);
             cat.scratchPlaying = true;
             cat.sprite.play(cat.scratchAnimation);
             cat.scratchAt = now + Phaser.Math.Between(9000, 16000);
@@ -351,6 +350,35 @@ export function installCatMethods(Scene, ENEMY_DIFFICULTY) {
         cat.body.setVelocity(vx, Math.sin(angle) * speed);
         if (Math.abs(vx) > 5) cat.sprite.setFlipX(vx < 0);
       }
+    }
+
+    // Toca o som do gato para quem esta perto. No multiplayer o host avisa os clientes.
+    emitCatSound(kind, cat) {
+      this.playCatSoundAt(kind, cat.x, cat.y);
+      this.netBroadcast({
+        t: "catSound",
+        k: kind,
+        x: Math.round(cat.x),
+        y: Math.round(cat.y),
+      });
+    }
+
+    playCatSoundAt(kind, x, y) {
+      if (this.localDead || !Number.isFinite(x) || !Number.isFinite(y)) return;
+      if (
+        Phaser.Math.Distance.Between(x, y, this.player.x, this.player.y) >
+        CAT_AUDIBLE_RADIUS
+      )
+        return;
+      const sound =
+        kind === "meow"
+          ? this.catMeowSound
+          : kind === "angry"
+            ? this.catAngrySound
+            : kind === "scratch"
+              ? this.catScratchSound
+              : null;
+      sound?.play();
     }
 
     isPlayerFollowingCat() {

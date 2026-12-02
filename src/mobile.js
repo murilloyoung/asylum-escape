@@ -65,7 +65,9 @@ body.is-mobile #game canvas { touch-action: none; }
 #mb-act { width: 84px; height: 84px; right: calc(max(18px, env(safe-area-inset-right)) + 10px); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 10px); }
 #mb-run { width: 66px; height: 66px; right: calc(max(18px, env(safe-area-inset-right)) + 110px); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 8px); }
 #mb-light { width: 56px; height: 56px; right: calc(max(18px, env(safe-area-inset-right)) + 22px); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 108px); }
+#mb-attack { width: 66px; height: 66px; right: calc(max(18px, env(safe-area-inset-right)) + 184px); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 8px); }
 #mb-crawl { width: 74px; height: 74px; right: calc(max(18px, env(safe-area-inset-right)) + 100px); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 76px); }
+#mb-lock { width: 66px; height: 66px; right: calc(max(18px, env(safe-area-inset-right)) + 190px); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 80px); }
 .mb-small { position: absolute; pointer-events: auto; padding: 8px 12px; border-radius: 4px; border: 1px solid rgba(240,213,138,.5); background: rgba(10,10,10,.55); color: #d8c9a6; font-size: 12px; letter-spacing: 1px; }
 #mb-exit { left: 50%; margin-left: -96px; top: max(8px, env(safe-area-inset-top)); opacity: .75; }
 #mb-full { left: 50%; margin-left: -6px; top: max(8px, env(safe-area-inset-top)); opacity: .75; }
@@ -227,6 +229,8 @@ function build() {
   ui.exit = el("div", "mb-exit", "mb-small", "✕ SAIR");
   ui.full = el("div", "mb-full", "mb-small", "⛶ TELA CHEIA");
 
+  ui.attack = el("div", "mb-attack", "mb-btn", "<span>G</span>ATACAR");
+  ui.lock = el("div", "mb-lock", "mb-btn", "<span>🔒</span>TRANCAR");
   root.append(
     ui.move,
     ui.aim,
@@ -235,6 +239,8 @@ function build() {
     ui.act,
     ui.run,
     ui.light,
+    ui.attack,
+    ui.lock,
     ui.crawl,
     ui.exit,
     ui.full,
@@ -253,10 +259,11 @@ function build() {
     emitKey("E");
   });
   bindTap(ui.light, () => emitKey("F"));
+  bindTap(ui.attack, () => emitKey("G"));
+  bindTap(ui.lock, () => emitKey("R"));
   bindTap(ui.crawl, () => emitKey("SPACE"));
-  bindTap(ui.exit, () => {
-    if (window.confirm("Sair da partida?")) emitKey("ESC");
-  });
+  // o main.js pede confirmacao (tocar SAIR duas vezes)
+  bindTap(ui.exit, () => emitKey("ESC"));
   bindTap(ui.full, toggleFullscreen);
   bindHold(ui.run, (down) => (virtual.run = down));
 
@@ -285,7 +292,7 @@ function refreshVisibility() {
 
   ui.root.classList.toggle("mb-off", !playing && !waitingStart);
 
-  for (const node of [ui.move, ui.aim, ui.ghost, ui.act, ui.run, ui.light, ui.exit]) {
+  for (const node of [ui.move, ui.aim, ui.ghost, ui.act, ui.run, ui.light, ui.attack, ui.lock, ui.exit]) {
     node.classList.toggle("mb-hidden", !playing || (node === ui.ghost && stick.id !== null));
   }
   ui.crawl.classList.toggle("mb-hidden", !(playing && scene.ventState === "hidden"));

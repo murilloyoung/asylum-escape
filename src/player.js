@@ -12,14 +12,19 @@ export function createPlayer(scene) {
     .sprite(0, 0, "milaIdleRight")
     .setOrigin(0.5, 0.5)
     .setScale(1.5);
-  player.add(sprite);
+  const heldItem = scene.add
+    .image(9, -3, "peDeCabra")
+    .setDisplaySize(27, 14)
+    .setOrigin(0.15, 0.5)
+    .setVisible(false);
+  player.add([sprite, heldItem]);
 
   scene.physics.add.existing(player);
   player.body.setSize(22, 30);
   player.body.setOffset(-11, -15);
   player.body.setCollideWorldBounds(true);
 
-  return { player, sprite };
+  return { player, sprite, heldItem };
 }
 
 export function installPlayerMethods(Scene) {
@@ -90,8 +95,18 @@ export function installPlayerMethods(Scene) {
       const animation = moving
         ? `mila-${running ? "run" : "walk"}-${direction}`
         : `mila-idle-${direction}`;
-      if (this.playerSprite.anims.currentAnim?.key !== animation) {
-        this.playerSprite.play(animation);
+      if (time < this.attackAnimationUntil) {
+        if (this.playerSprite.anims.currentAnim?.key !== "mila-attack") {
+          this.playerSprite.play("mila-attack");
+        }
+        this.playerSprite.setFlipX(Math.cos(this.playerFacingAngle) < 0);
+      } else {
+        if (this.playerSprite.anims.currentAnim?.key === "mila-attack") {
+          this.playerSprite.setFlipX(false);
+        }
+        if (this.playerSprite.anims.currentAnim?.key !== animation) {
+          this.playerSprite.play(animation);
+        }
       }
 
       const speed = running ? this.runSpeed : this.walkSpeed;

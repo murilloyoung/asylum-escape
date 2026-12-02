@@ -84,22 +84,13 @@ const KEY_SPOTS = [
   [2200, 1420],
 ];
 
-function shuffled(items) {
-  const result = items.slice();
-  for (let i = result.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [result[i], result[j]] = [result[j], result[i]];
-  }
-  return result;
-}
-
 export function generateMapLayout() {
   return {
     width: MAP_SIZE.width,
     height: MAP_SIZE.height,
     walls: WALLS.map((wall) => wall.slice()),
-    furniture: shuffled(FURNITURE).map((item) => item.slice()),
-    keySpots: shuffled(KEY_SPOTS).map(([x, y]) => ({ x, y })),
+    furniture: FURNITURE.map((item) => item.slice()),
+    keySpots: KEY_SPOTS.map(([x, y]) => ({ x, y })),
   };
 }
 
@@ -111,6 +102,7 @@ function pickKeySpots(scene, setup) {
       normal: setup.keys.normal,
       master: setup.keys.master,
       crowbar: setup.keys.crowbar || setup.keys.master,
+      ironBar: setup.keys.ironBar || setup.keys.crowbar || setup.keys.master,
     };
   }
 
@@ -140,8 +132,11 @@ function pickKeySpots(scene, setup) {
   const crowbar = available.length
     ? Phaser.Utils.Array.RemoveRandomElement(available)
     : normal;
+  const ironBar = available.length
+    ? Phaser.Utils.Array.RemoveRandomElement(available)
+    : crowbar;
 
-  return { normal, master, crowbar };
+  return { normal, master, crowbar, ironBar };
 }
 
 export function buildMap(scene, { NavGrid, VENT_PAIRS }) {
@@ -232,9 +227,17 @@ export function buildMap(scene, { NavGrid, VENT_PAIRS }) {
       repeat: -1,
     });
   }
+  if (!scene.anims.exists("mila-attack")) {
+    scene.anims.create({
+      key: "mila-attack",
+      frames: scene.anims.generateFrameNumbers("milaFull", { start: 35, end: 39 }),
+      frameRate: 12,
+      repeat: 0,
+    });
+  }
 
   // JOGADOR
-  ({ player: scene.player, sprite: scene.playerSprite } = createPlayer(scene));
+  ({ player: scene.player, sprite: scene.playerSprite, heldItem: scene.playerHeldItem } = createPlayer(scene));
 
   // VILA (FREIRA): sprite sheet com quadros 32x36.
   ({ nun: scene.nun, sprite: scene.nunSprite } = createNun(
@@ -389,12 +392,14 @@ export function buildMap(scene, { NavGrid, VENT_PAIRS }) {
   scene.nunLastPos = { x: nunSpawn.x, y: nunSpawn.y };
 
   // CHAVES EM LOCAIS ALEATORIOS (sempre alcancaveis sem passar por porta trancada)
+  scene.groundItems = [];
   const keySpots = pickKeySpots(scene, setup);
   scene.keySetup = keySpots;
   const {
     normal: normalKeySpot,
     master: masterKeySpot,
     crowbar: crowbarSpot,
+    ironBar: ironBarSpot,
   } = keySpots;
   scene.crowbarSpot = crowbarSpot;
   scene.masterKeySpot = masterKeySpot;
@@ -405,6 +410,10 @@ export function buildMap(scene, { NavGrid, VENT_PAIRS }) {
       .setDisplaySize(width, height)
       .setDepth(scene.worldDepth(spot.y + item.displayHeight / 2));
     scene.physics.add.existing(item, true);
+    if (which === "crowbar" || which === "ironBar") {
+      item.collectibleKey = which;
+      scene.groundItems.push(item);
+    }
     scene.tweens.add({
       targets: item,
       angle: 360,
@@ -414,6 +423,7 @@ export function buildMap(scene, { NavGrid, VENT_PAIRS }) {
     // a logica de coleta (chaves compartilhadas pela equipe) fica em scene.collectKey
     scene.physics.add.overlap(scene.player, item, () => {
       if (scene.gameOver || item.collected || scene.localDead) return;
+      if (item.collectibleKey) return;
       scene.collectKey(which);
     });
     return item;
@@ -434,6 +444,7 @@ export function buildMap(scene, { NavGrid, VENT_PAIRS }) {
     36,
     24,
   );
+  scene.ironBarItem = addCollectible(ironBarSpot, "barraDeFerro", "ironBar", 36, 18);
   // A chave mestra so pode ser vista/coletada depois da chave comum.
   scene.masterKeyItem.setVisible(false);
   scene.masterKeyItem.body.enable = false;
@@ -456,7 +467,8 @@ export function buildMap(scene, { NavGrid, VENT_PAIRS }) {
   });
 
   // COLISAO COM A FREIRA (no cliente o corpo da freira e desligado: o host decide)
-  scene.physics.add.overlap(scene.player, scene.nun, () =>
-    scene.onPlayerCaught(scene.localPlayerId()),
-  );
+  scene.physics.add.overlap(scene.player, scene.nun, () => {
+    if (scene.time.now < scene.nunStunnedUntil) return;
+    scene.onPlayerCaught(scene.localPlayerId());
+  });
 }

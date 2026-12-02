@@ -325,6 +325,10 @@ export function installNunMethods(Scene, ENEMY_DIFFICULTY) {
 
   updateNun(now, delta) {
     const nun = this.nun;
+    if (now < this.nunStunnedUntil) {
+      this.stopNun();
+      return;
+    }
     const tune = this.adaptiveTuning;
     const players = this.getPlayerStates();
 

@@ -7,18 +7,67 @@ const ROOM_PREFIX = "asylum-escape-v1-";
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const MAX_PLAYERS = 4;
 
-function iceServers() {
+const STUN_SERVERS = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+  { urls: "stun:global.stun.twilio.com:3478" },
+];
+
+// ---------------------------------------------------------------
+// TURN: sem ele, jogadores em 4G / redes com NAT restritivo nao conseguem conectar.
+// Escolha UMA das opcoes (ou as duas):
+//
+// 1) TURN_SERVERS: cole aqui o array de servidores do seu provedor. No Metered
+//    (plano gratis, 20 GB/mes): Dashboard > TURN Server > "Show ICE Servers Array".
+//    Exemplo:
+//      { urls: "turn:SEU_APP.relay.metered.ca:80", username: "...", credential: "..." },
+//      { urls: "turns:SEU_APP.relay.metered.ca:443?transport=tcp", username: "...", credential: "..." },
+//
+// 2) TURN_CREDENTIALS_URL: URL REST do provedor que devolve o array de iceServers em JSON
+//    (o jogo busca a cada sessao). Vazio = desligado.
+//
+// Tambem continua valendo window.ASYLUM_ICE_SERVERS (definido no index.html), que substitui tudo.
+// Atencao: estas credenciais ficam visiveis a quem abrir o codigo do site.
+// ---------------------------------------------------------------
+const TURN_SERVERS = [];
+const TURN_CREDENTIALS_URL = "";
+
+let iceCache = null;
+
+async function loadIceServers() {
   if (Array.isArray(window.ASYLUM_ICE_SERVERS))
     return window.ASYLUM_ICE_SERVERS;
-  return [
-    { urls: "stun:stun.l.google.com:19302" },
-    { urls: "stun:stun1.l.google.com:19302" },
-    { urls: "stun:global.stun.twilio.com:3478" },
-  ];
+  if (iceCache) return iceCache;
+
+  let turn = TURN_SERVERS.slice();
+  let complete = true;
+
+  if (TURN_CREDENTIALS_URL) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const response = await fetch(TURN_CREDENTIALS_URL, {
+        signal: controller.signal,
+      });
+      const data = response.ok ? await response.json() : null;
+      if (Array.isArray(data)) turn = turn.concat(data);
+      else complete = false;
+    } catch (error) {
+      complete = false;
+      console.warn("[net] nao foi possivel carregar as credenciais TURN", error);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const servers = STUN_SERVERS.concat(turn);
+  // so guarda em cache se deu certo; senao tenta de novo na proxima sala
+  if (complete) iceCache = servers;
+  return servers;
 }
 
-function peerOptions() {
-  return { debug: 0, config: { iceServers: iceServers() } };
+function peerOptions(iceServers) {
+  return { debug: 0, config: { iceServers } };
 }
 
 function randomCode() {
@@ -101,19 +150,23 @@ class Net {
   // HOST
   // ---------------------------------------------------------------
 
-  createRoom(name) {
+  async createRoom(name) {
     this.leave();
-    if (!window.Peer) return Promise.reject(new Error("PeerJS não carregou."));
+    if (!window.Peer) throw new Error("PeerJS não carregou.");
 
     this.myName = cleanName(name);
     this.role = "host";
     this.myId = "p0";
     this.players = [{ id: "p0", name: this.myName }];
 
+    const options = peerOptions(await loadIceServers());
+    // leave() chamado enquanto as credenciais TURN carregavam: cancela
+    if (this.role !== "host") throw new Error("Criação da sala cancelada.");
+
     return new Promise((resolve, reject) => {
       const attemptOpen = (attempt) => {
         const code = randomCode();
-        const peer = new window.Peer(ROOM_PREFIX + code, peerOptions());
+        const peer = new window.Peer(ROOM_PREFIX + code, options);
         this.peer = peer;
 
         peer.on("open", () => {
@@ -206,15 +259,18 @@ class Net {
   // CLIENTE
   // ---------------------------------------------------------------
 
-  joinRoom(code, name) {
+  async joinRoom(code, name) {
     this.leave();
-    if (!window.Peer) return Promise.reject(new Error("PeerJS não carregou."));
+    if (!window.Peer) throw new Error("PeerJS não carregou.");
 
     this.myName = cleanName(name);
     this.role = "client";
     const roomCode = String(code || "")
       .trim()
       .toUpperCase();
+
+    const options = peerOptions(await loadIceServers());
+    if (this.role !== "client") throw new Error("Entrada na sala cancelada.");
 
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -226,12 +282,16 @@ class Net {
         reject(new Error(message));
       };
 
+      // 20 s: negociar via TURN demora mais que a conexao direta
       const timer = setTimeout(
-        () => fail("Tempo esgotado. Sala não encontrada ou rede bloqueada."),
-        15000,
+        () =>
+          fail(
+            "Tempo esgotado. Sala não encontrada ou rede bloqueada (pode ser preciso um servidor TURN).",
+          ),
+        20000,
       );
 
-      const peer = new window.Peer(undefined, peerOptions());
+      const peer = new window.Peer(undefined, options);
       this.peer = peer;
 
       peer.on("open", () => {
@@ -242,6 +302,15 @@ class Net {
         this.hostConn = conn;
 
         conn.on("open", () => conn.send({ t: "hello", name: this.myName }));
+
+        // Negociacao P2P falhou (NAT restritivo sem TURN): avisa na hora, sem esperar o tempo esgotar.
+        conn.on("iceStateChanged", (state) => {
+          if (state === "failed" && !settled) {
+            fail(
+              "Não foi possível abrir a conexão direta com o host. Sua rede pode exigir um servidor TURN.",
+            );
+          }
+        });
 
         conn.on("data", (msg) => {
           if (!msg || typeof msg !== "object") return;
