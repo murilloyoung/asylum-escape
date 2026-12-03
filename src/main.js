@@ -1196,6 +1196,17 @@ class AsylumScene extends Phaser.Scene {
   // coleta de chave: compartilhada por toda a equipe
   collectKey(which, opts = {}) {
     if (this.gameOver) return;
+
+    // No cliente, itens únicos só são concedidos depois da confirmação do host.
+    if (
+      this.isClientMp &&
+      !opts.fromNet &&
+      (which === "crowbar" || which === "ironBar")
+    ) {
+      net.sendToHost({ t: "key", which });
+      return;
+    }
+
     const item = {
       normal: this.keyItem,
       master: this.masterKeyItem,
@@ -1208,9 +1219,23 @@ class AsylumScene extends Phaser.Scene {
     if (which === "normal" || which === "master") item.destroy();
 
     if (this.mp) {
-      if (this.isHostMp)
-        net.broadcast({ t: "key", which }, opts.fromId ?? null);
-      else if (!opts.fromNet) net.sendToHost({ t: "key", which });
+      if (this.isHostMp) {
+        const ownerId = opts.fromId || net.myId;
+        net.broadcast({ t: "key", which, ownerId });
+
+        // O host guarda o inventário dos jogadores remotos para impedir cópias.
+        if (ownerId !== net.myId && (which === "crowbar" || which === "ironBar")) {
+          const remote = this.remotePlayers.get(ownerId);
+          if (remote) {
+            remote.itemId = which;
+            this.positionHeldItem(
+              remote.heldSprite,
+              INVENTORY_ITEMS[which],
+              remote.facing,
+            );
+          }
+        }
+      }
     }
 
     if (which === "normal") {
@@ -1232,19 +1257,26 @@ class AsylumScene extends Phaser.Scene {
       this.say("A chave mestra foi encontrada. Alcancem a saida!", 5000);
     } else {
       if (which === "crowbar") this.hasCrowbar = true;
-      const droppedItem = this.pickupInventoryItem(
-        { id: "crowbar", texture: "peDeCabra", name: "Pé de cabra", width: 36, height: 24 },
-        item,
-      );
+      const ownerId = opts.ownerId || net.myId;
+      const isOwner = !this.mp || ownerId === this.localPlayerId();
+      let droppedItem = null;
+      if (isOwner) {
+        droppedItem = this.pickupInventoryItem(
+          { id: "crowbar", texture: "peDeCabra", name: "Pé de cabra", width: 36, height: 24 },
+          item,
+        );
+      } else {
+        item.destroy();
+      }
       if (which === "crowbar" && this.hasKey) this.catGuideTarget = this.masterKeySpot;
-      if (which === "ironBar")
+      if (which === "ironBar" && isOwner)
         this.say(
           droppedItem
             ? `Trocou pela barra de ferro. ${droppedItem.name} ficou no chao.`
             : "Voce pegou a barra de ferro.",
           4000,
         );
-      else this.say(
+      else if (which === "crowbar" && isOwner) this.say(
         droppedItem
           ? `Trocou pelo pé de cabra. ${droppedItem.name} ficou no chão.`
           : "Você encontrou o pé de cabra. Agora pode usar os dutos.",
@@ -3020,10 +3052,20 @@ class AsylumScene extends Phaser.Scene {
           break;
         case "key": {
           const g = this.remotePlayers.get(id);
+          if (!g || g.dead || g.left) break;
+          if (msg.which === "crowbar" || msg.which === "ironBar") {
+            const item = msg.which === "crowbar" ? this.crowbarItem : this.ironBarItem;
+            if (
+              !item || item.collected || g.ventState !== "none" ||
+              Phaser.Math.Distance.Between(
+                g.container.x, g.container.y, item.x, item.y,
+              ) > 55
+            ) break;
+          }
           this.collectKey(msg.which, {
             fromNet: true,
             fromId: id,
-            pos: g ? { x: g.container.x, y: g.container.y } : null,
+            pos: { x: g.container.x, y: g.container.y },
           });
           break;
         }
@@ -3086,7 +3128,7 @@ class AsylumScene extends Phaser.Scene {
         this.applyDoorState(msg.i, msg.open, msg.locked);
         break;
       case "key":
-        this.collectKey(msg.which, { fromNet: true });
+        this.collectKey(msg.which, { fromNet: true, ownerId: msg.ownerId });
         break;
       case "nunStun":
         this.stunNun(msg.ms || 5000);
