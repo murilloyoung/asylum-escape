@@ -1918,6 +1918,15 @@ class AsylumScene extends Phaser.Scene {
     this.player.body.updateFromGameObject();
     this.player.body.setVelocity(0, 0);
 
+    // A saida forcada pode teleportar o jogador para a outra ponta do mapa.
+    // A camera suavizada ficava para tras e a luz era desenhada fora da tela,
+    // deixando a camada de escuridao cobrir a cena inteira.
+    if (force) {
+      this.cameras.main.centerOn(v.x, v.y);
+      // A luz pode ter ficado apontada para uma parede durante a travessia.
+      this.flashlightOn = true;
+    }
+
     this.ventCooldownUntil = this.time.now + 900;
 
     if (force) {
